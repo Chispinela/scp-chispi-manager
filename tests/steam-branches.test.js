@@ -14,6 +14,11 @@ AppID : 996560, change number : 31000000/0, last change : Mon Dec  1 10:00:00 20
 	"common"
 	{
 		"name"		"SCP: Secret Laboratory Dedicated Server"
+		"gameid"		"996560"
+	}
+	"config"
+	{
+		"launch" { "0" { "executable" "LocalAdmin.exe" } }
 	}
 	"depots"
 	{

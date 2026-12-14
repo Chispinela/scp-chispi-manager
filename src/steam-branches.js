@@ -57,9 +57,11 @@ const lowerKeys = obj => Object.fromEntries(Object.entries(obj || {}).map(([k, v
 
 function parseAppInfoBranches(text) {
   const raw = String(text || '');
-  // Several app_info_print blocks may be printed; use the last complete one.
-  const start = raw.lastIndexOf(`"${APP_ID}"`);
-  if (start < 0) return [];
+  // Several app_info_print blocks may be printed; use the last one. Match only the
+  // block header ("996560" followed by "{"), never values such as "gameid" "996560".
+  const headers = [...raw.matchAll(new RegExp(`(?:^|\\n)[ \\t]*"${APP_ID}"\\s*\\{`, 'g'))];
+  if (!headers.length) return [];
+  const start = headers.at(-1).index;
   const root = parseVdf(raw.slice(start))[APP_ID];
   const branches = lowerKeys(lowerKeys(lowerKeys(root).depots).branches);
   return Object.entries(branches).filter(([name, info]) => isValidBranch(name) && info && typeof info === 'object').map(([name, info]) => {
