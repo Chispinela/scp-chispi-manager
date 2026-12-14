@@ -6,3 +6,4 @@
 .windows-compatibility{margin-bottom:22px}.windows-compatibility p{font-size:12px}.windows-compatibility .caption{margin:12px 0 0;color:#bba6ce}.windows-compatibility .mono{color:#867395;margin-left:8px}
 
 .diagnostics-panel{margin-bottom:22px}.sidebar{padding-bottom:145px}.sidebar-bottom .button{margin-bottom:14px;width:100%;justify-content:center}
+.branch-warning{display:block;color:#e4b77b;margin-top:4px}.wizard-beta{border:1px solid #332b45;border-radius:9px;padding:10px 14px;margin:14px 0}.wizard-beta summary{cursor:pointer;color:#c9b6f2;font-weight:600}.wizard-beta[open] summary{margin-bottom:10px}.field .badge{margin-top:6px;align-self:flex-start}

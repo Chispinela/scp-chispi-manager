@@ -4,6 +4,7 @@ const path = require('node:path');
 const fs = require('node:fs');
 const { Diagnostics, systemInfo } = require('./diagnostics');
 const { ServerManager, CONFIG_FILES, getAdmins, getRoles } = require('./core');
+const { isValidBetaPassword } = require('./steam-branches');
 const dataArg = process.argv.find(x => x.startsWith('--data-dir='));
 if (dataArg) app.setPath('userData', path.resolve(dataArg.slice(11)));
 app.setName('SCP Chispi Manager');
@@ -15,7 +16,7 @@ process.on('unhandledRejection', error => diagnostics.write('error', 'main.unhan
 app.on('child-process-gone', (_, details) => diagnostics.write('error', 'child-process-gone', details));
 app.on('before-quit', () => diagnostics.write('info', 'session.quit'));
 let win, manager, closing = false;
-const serverMutations = new Set(['create', 'preferences', 'removeServer', 'install', 'start', 'stop', 'restart', 'configWrite', 'admin', 'network', 'backup', 'restore']);
+const serverMutations = new Set(['create', 'preferences', 'removeServer', 'install', 'start', 'stop', 'restart', 'configWrite', 'admin', 'network', 'backup', 'restore', 'setBranch']);
 const activeOperations = new Map();
 let scheduledBackupRunning = false;
 const links = {
@@ -27,11 +28,32 @@ const links = {
   dotnet: 'https://dotnet.microsoft.com/en-us/download/dotnet-framework/net48',
   vcredist: 'https://aka.ms/vs/17/release/vc_redist.x64.exe'
 };
+const codeError = code => Object.assign(new Error(code), { code });
+// Beta passwords are stored like the Steam API key: encrypted with Windows account protection.
+function encryptBetaPassword(value) {
+  if (!value) return '';
+  if (!isValidBetaPassword(value)) throw codeError('betaPasswordInvalid');
+  if (!safeStorage.isEncryptionAvailable()) throw codeError('encryptionUnavailable');
+  diagnostics.secret(value);
+  return safeStorage.encryptString(value).toString('base64');
+}
+function decryptBetaPassword(server) {
+  if (!server.betaPassword) return '';
+  try { const value = safeStorage.decryptString(Buffer.from(server.betaPassword, 'base64')); diagnostics.secret(value); return value; }
+  catch { throw codeError('betaPasswordRequired'); }
+}
 const API = {
   state: () => manager.snapshot(),
-  create: p => manager.create(p),
+  create: p => manager.create({ ...p, betaPassword: encryptBetaPassword(typeof p.betaPassword === 'string' ? p.betaPassword.trim() : '') }),
   removeServer: p => manager.removeServer(p.id, p.mode, target => shell.trashItem(target)),
-  install: p => manager.install(p.id),
+  install: p => manager.install(p.id, { betaPassword: decryptBetaPassword(manager.server(p.id)) }),
+  branches: () => manager.queryBranches(),
+  setBranch: p => {
+    let password;
+    if (p.clearPassword) password = '';
+    else if (typeof p.betaPassword === 'string' && p.betaPassword.trim()) password = encryptBetaPassword(p.betaPassword.trim());
+    return manager.setBranch(p.id, p.branch, password);
+  },
   start: p => manager.start(p.id),
   stop: p => manager.stop(p.id, Boolean(p.force)),
   restart: async p => { await manager.stop(p.id); return manager.start(p.id); },
@@ -79,7 +101,7 @@ const API = {
   exportDiagnostics: async () => {
     const result = await dialog.showSaveDialog(win, { defaultPath: path.join(app.getPath('documents'), 'SCP-Chispi-Diagnostico-' + new Date().toISOString().replace(/[:.]/g, '-') + '.zip'), filters: [{ name: 'Diagnóstico ZIP', extensions: ['zip'] }] });
     if (result.canceled || !result.filePath) return null;
-    return diagnostics.exportTo(result.filePath, { system, gpu: gpuInfo, servers: manager.state.servers.map(s => ({ id: s.id, port: s.port, directory: s.directory, eula: s.eula, status: manager.runtime(s.id).status, job: manager.jobs.get(s.id)?.step })), library: manager.state.library, activeOperations: [...activeOperations.entries()] });
+    return diagnostics.exportTo(result.filePath, { system, gpu: gpuInfo, servers: manager.state.servers.map(s => ({ id: s.id, port: s.port, directory: s.directory, eula: s.eula, branch: s.branch || 'public', status: manager.runtime(s.id).status, job: manager.jobs.get(s.id)?.step })), library: manager.state.library, activeOperations: [...activeOperations.entries()] });
   },
   openDiagnostics: async () => { const error = await shell.openPath(diagnostics.directory); if (error) throw new Error(error); },
   window: p => { if (p.action === 'minimize') win.minimize(); else if (p.action === 'maximize') win.isMaximized() ? win.unmaximize() : win.maximize(); else if (p.action === 'close') win.close(); }
@@ -94,6 +116,7 @@ else {
     manager.on('diagnostic', entry => { diagnostics.write(entry.error ? 'error' : 'info', 'create.stage', entry); if (win && !win.isDestroyed()) win.webContents.send('manager-create-stage', entry.stage); });
     diagnostics.write('info', 'manager.init.start', { dataDir });
     await manager.init(); diagnostics.secret(manager.state.steamKey);
+    for (const server of manager.state.servers) { try { decryptBetaPassword(server); } catch {} }
     diagnostics.write('info', 'manager.init.complete');
     app.getGPUInfo('basic').then(info => { gpuInfo = { basic: info, features: app.getGPUFeatureStatus() }; diagnostics.write('info', 'gpu', gpuInfo); }).catch(error => diagnostics.write('warn', 'gpu.failed', { error }));
     win = new BrowserWindow({ title: 'SCP Chispi Manager', width: 1440, height: 960, minWidth: 1080, minHeight: 740, backgroundColor: '#0d0b14', frame: false, show: false, icon: path.join(__dirname, '../assets/icon.ico'), webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true, webSecurity: true } });
