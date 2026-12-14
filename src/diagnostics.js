@@ -28,11 +28,11 @@ class Diagnostics {
     let text = String(value ?? '');
     for (const secret of this.secrets) text = text.split(secret).join('[REDACTED]');
     return text.replace(/\b[a-f\d]{32}\b/gi, '[REDACTED-KEY]')
-      .replace(/((?:api[_-]?key|steamKey|token|password|authorization|secret)\s*[=:]\s*)(?:"[^"]*"|'[^']*'|[^\s,;]+)/gi, '$1[REDACTED]');
+      .replace(/((?:api[_-]?key|steamKey|betaPassword|token|password|authorization|secret)\s*[=:]\s*)(?:"[^"]*"|'[^']*'|[^\s,;]+)/gi, '$1[REDACTED]');
   }
   serialize(value) {
     return JSON.stringify(value, (key, item) => {
-      if (/^(steamKey|apiKey|token|password|authorization|secret)$/i.test(key)) return '[REDACTED]';
+      if (/^(steamKey|betaPassword|apiKey|token|password|authorization|secret)$/i.test(key)) return '[REDACTED]';
       if (item instanceof Error) return { name: item.name, message: item.message, code: item.code, stack: item.stack, syscall: item.syscall, path: item.path, dest: item.dest, errno: item.errno };
       return typeof item === 'string' ? this.clean(item).slice(0, 12000) : item;
     });

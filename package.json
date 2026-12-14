@@ -1,11 +1,11 @@
 {
   "name": "scp-chispi-manager",
-  "version": "1.0.5",
+  "version": "1.1.0",
   "description": "AI-assisted Windows manager for multiple SCP: Secret Laboratory dedicated servers",
   "main": "src/main.js",
   "scripts": {
     "start": "electron .",
-    "test": "node --test tests/core.test.js tests/diagnostics.test.js",
+    "test": "node --test tests/core.test.js tests/diagnostics.test.js tests/steam-branches.test.js",
     "test:ui": "node tests/ui.cjs",
     "dist": "electron-builder --win nsis --x64",
     "pack": "electron-builder --win --dir --x64",

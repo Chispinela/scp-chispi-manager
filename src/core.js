@@ -11,6 +11,7 @@ const AdmZip = require('adm-zip');
 const { parseSteamProgress } = require('./steam-progress');
 const { windowsCompatibility, spawnWindowsTerminal } = require('./windows-compatibility');
 const { prepareServerFiles } = require('./server-files');
+const branches = require('./steam-branches');
 
 class ManagerError extends Error {
   constructor(code, detail = '') { super(detail || code); this.code = code; }
@@ -119,7 +120,7 @@ class ServerManager extends EventEmitter {
   constructor(dataDir, defaultLibrary) {
     super(); this.dataDir = dataDir; this.defaultLibrary = defaultLibrary;
     this.state = { version: 1, language: 'es', library: defaultLibrary, servers: [], steamKey: '', backupHours: 0, retention: 10 };
-    this.runtimes = new Map(); this.jobs = new Map(); this.deleting = new Set(); this.steamBusy = false; this.activity = [];
+    this.runtimes = new Map(); this.jobs = new Map(); this.deleting = new Set(); this.steamBusy = false; this.activity = []; this.branchInfo = null;
   }
   async init() {
     await fsp.mkdir(this.dataDir, { recursive: true });
@@ -152,8 +153,8 @@ class ServerManager extends EventEmitter {
   note(id, key) { this.activity.unshift({ id, key, time: new Date().toISOString() }); this.activity = this.activity.slice(0, 50); this.emit('changed'); }
   snapshot() {
     return {
-      ...this.state, steamKey: undefined, hasSteamKey: Boolean(this.state.steamKey), windows: windowsCompatibility(), adapters: networkAdapters(), steamInstalled: exists(path.join(this.state.library, 'steamcmd', 'steamcmd.exe')), activity: this.activity,
-      servers: this.state.servers.map(s => { const r = this.runtime(s.id); return { ...s, installed: exists(path.join(this.game(s), 'LocalAdmin.exe')), configDir: this.config(s), status: r.status, pid: r.child?.pid || null, started: r.started, players: r.players, playersAt: r.playersAt, job: this.jobs.get(s.id) || null }; })
+      ...this.state, steamKey: undefined, hasSteamKey: Boolean(this.state.steamKey), windows: windowsCompatibility(), adapters: networkAdapters(), steamInstalled: exists(path.join(this.state.library, 'steamcmd', 'steamcmd.exe')), activity: this.activity, branchInfo: this.branchInfo, steamBusy: this.steamBusy,
+      servers: this.state.servers.map(s => { const r = this.runtime(s.id); return { ...s, betaPassword: undefined, hasBetaPassword: Boolean(s.betaPassword), branch: branches.normalizeBranch(s.branch), installedVersion: this.installedVersion(s), installed: exists(path.join(this.game(s), 'LocalAdmin.exe')), configDir: this.config(s), status: r.status, pid: r.child?.pid || null, started: r.started, players: r.players, playersAt: r.playersAt, job: this.jobs.get(s.id) || null }; })
     };
   }
   async create(input) {
@@ -162,9 +163,10 @@ class ServerManager extends EventEmitter {
     if (this.state.servers.some(s => s.port === port)) fail('portBusy');
     const library = input.library || this.state.library;
     if (!path.isAbsolute(library) || /[\r\n"\0]/.test(library)) fail('invalidPath');
+    const branch = branches.normalizeBranch(input.branch); if (!branches.isValidBranch(branch)) fail('branchInvalid');
     const id = crypto.randomUUID();
     const slug = name.normalize('NFKD').replace(/[^a-zA-Z0-9-]/g, '-').replace(/-+/g, '-').slice(0, 32) || 'server';
-    const s = { id, name, port, directory: path.join(library, 'servers', slug + '-' + id.slice(0, 8)), bindIp: '0.0.0.0', adapter: '', created: new Date().toISOString(), lastBackup: null, eula: Boolean(input.eula) };
+    const s = { id, name, port, directory: path.join(library, 'servers', slug + '-' + id.slice(0, 8)), bindIp: '0.0.0.0', adapter: '', created: new Date().toISOString(), lastBackup: null, eula: Boolean(input.eula), branch, betaPassword: typeof input.betaPassword === 'string' ? input.betaPassword : '' };
     let stage = 'createDirectories';
     const trace = value => { stage = value; this.emit('diagnostic', { stage, id, port, directory: s.directory }); };
     try {
@@ -250,6 +252,69 @@ class ServerManager extends EventEmitter {
     await this.writeConfig(id, 'config_gameplay.txt', patchConfig(raw, { ipv4_bind_ip: address, forward_ports: 'false' }), raw);
     s.adapter = adapter || ''; s.bindIp = address; await this.save();
   }
+  installedVersion(s) {
+    try { return branches.parseAppManifest(fs.readFileSync(path.join(this.game(s), 'steamapps', `appmanifest_${branches.APP_ID}.acf`), 'utf8')); }
+    catch { return null; }
+  }
+  // betaPassword: undefined keeps the stored value, '' removes it. The caller stores it encrypted.
+  async setBranch(id, branch, betaPassword) {
+    const s = this.server(id); this.idle(s);
+    const name = branches.normalizeBranch(branch); if (!branches.isValidBranch(name)) fail('branchInvalid');
+    if (betaPassword !== undefined && typeof betaPassword !== 'string') fail('invalidInput');
+    const previous = { branch: s.branch, betaPassword: s.betaPassword };
+    s.branch = name; if (betaPassword !== undefined) s.betaPassword = betaPassword;
+    try { await this.save(); } catch (e) { Object.assign(s, previous); throw e; }
+    this.note(id, 'branchSaved');
+  }
+  async ensureSteamCmd(updateJob = () => {}, installLog = () => {}) {
+    const dir = path.join(this.state.library, 'steamcmd');
+    const exe = path.join(dir, 'steamcmd.exe');
+    if (!exists(exe)) {
+      const archive = path.join(dir, 'steamcmd.zip');
+      installLog('[SteamCMD] Download: https://steamcdn-a.akamaihd.net/client/installer/steamcmd.zip');
+      if (!exists(archive)) await download('https://steamcdn-a.akamaihd.net/client/installer/steamcmd.zip', archive, percent => updateJob({ phase: 'steamcmd', step: 'steamcmdDownload', percent }));
+      updateJob({ phase: 'steamcmd', step: 'steamcmdExtract', percent: null });
+      installLog('[SteamCMD] Extracting steamcmd.zip');
+      try { new AdmZip(archive).extractAllTo(dir, true); }
+      catch (e) { await fsp.rm(archive, { force: true }); throw new ManagerError('downloadFailed'); }
+    }
+    return { dir, exe };
+  }
+  // Runs SteamCMD in a pseudo-terminal and reports cleaned output line by line.
+  runSteamCmd(exe, args, onLine, { timeout = 45 * 60 * 1000, cols = 240 } = {}) {
+    return new Promise((resolve, reject) => {
+      // SteamCMD buffers redirected output. ConPTY gives it a real terminal so
+      // download percentages and command output arrive while it is working.
+      const child = spawnWindowsTerminal(exe, args, { cwd: path.dirname(exe), name: 'xterm', cols, rows: 30, env: process.env });
+      let pending = '', flushTimer;
+      const { stripVTControlCharacters } = require('node:util');
+      const timer = setTimeout(() => { child.kill(); reject(new ManagerError('installTimeout')); }, timeout);
+      const lineOutput = raw => { const line = cleanLine(stripVTControlCharacters(raw)).trimEnd(); if (line.trim()) onLine(line); };
+      const flush = () => { clearTimeout(flushTimer); if (pending) { lineOutput(pending); pending = ''; } };
+      child.onData(data => {
+        clearTimeout(flushTimer);
+        pending += data.replace(/\x1b\[\d+;\d+H/g, '\n');
+        const lines = pending.split(/\r\n|\r|\n/); pending = lines.pop();
+        for (const line of lines) lineOutput(line);
+        if (pending) flushTimer = setTimeout(flush, 100);
+      });
+      child.onExit(({ exitCode }) => { clearTimeout(timer); flush(); resolve(exitCode); });
+    });
+  }
+  // Lists the dedicated server's Steam branches (public and betas) with their current build ids.
+  async queryBranches() {
+    if (this.steamBusy) fail('jobBusy');
+    this.steamBusy = true; this.emit('changed');
+    try {
+      const { exe } = await this.ensureSteamCmd();
+      const output = [];
+      const code = await this.runSteamCmd(exe, branches.appInfoArgs(), line => { output.push(line); if (output.length > 20000) output.shift(); }, { timeout: 5 * 60 * 1000, cols: 1000 });
+      const list = branches.parseAppInfoBranches(output.join('\n'));
+      if (!list.length) fail('branchesUnavailable', `SteamCMD: ${code}. ` + output.slice(-3).join(' | ').slice(0, 300));
+      this.branchInfo = { list, checkedAt: new Date().toISOString() };
+      return this.branchInfo;
+    } finally { this.steamBusy = false; this.emit('changed'); }
+  }
   async backup(id, reason = 'manual') {
     const s = this.server(id); if (this.jobs.has(id) || this.deleting.has(id)) fail('jobBusy');
     if (this.runtime(id).child) fail('stopFirst');
@@ -313,14 +378,19 @@ class ServerManager extends EventEmitter {
     const v = configValues(await this.readConfig(id, 'config_gameplay.txt')); s.bindIp = v.ipv4_bind_ip || '0.0.0.0';
     await this.save(); this.note(id, 'backupRestored');
   }
-  async install(id) {
+  async install(id, { betaPassword = '' } = {}) {
     const s = this.server(id); this.idle(s); if (this.steamBusy) fail('jobBusy'); if (!s.eula) fail('eulaRequired');
+    const branch = branches.normalizeBranch(s.branch); if (!branches.isValidBranch(branch)) fail('branchInvalid');
+    if (betaPassword && !branches.isValidBetaPassword(betaPassword)) fail('betaPasswordInvalid');
+    const known = this.branchInfo?.list.find(b => b.name === branch);
+    if (known?.passwordRequired && !betaPassword) fail('betaPasswordRequired');
     if (exists(path.join(this.game(s), 'LocalAdmin.exe'))) await this.backup(id, 'before-update');
     const updateJob = update => {
       const before = this.jobs.get(id) || { lines: [] };
       this.jobs.set(id, { ...before, ...update }); this.emit('changed');
     };
     const installLog = line => {
+      if (betaPassword) line = line.split(betaPassword).join('********');
       this.log(id, line);
       const job = this.jobs.get(id);
       if (!job) return;
@@ -328,47 +398,22 @@ class ServerManager extends EventEmitter {
       if (job.lines.length > 100) job.lines.shift();
       updateJob({ ...parseSteamProgress(line, job), detail: line });
     };
-    this.steamBusy = true; updateJob({ phase: 'steamcmd', step: 'steamcmdDownload', percent: null, lines: [], detail: '' });
+    this.steamBusy = true; updateJob({ phase: 'steamcmd', step: 'steamcmdDownload', percent: null, lines: [], detail: '', branch });
     try {
-      const dir = path.join(this.state.library, 'steamcmd');
-      const exe = path.join(dir, 'steamcmd.exe');
-      if (!exists(exe)) {
-        const archive = path.join(dir, 'steamcmd.zip');
-        installLog('[SteamCMD] Download: https://steamcdn-a.akamaihd.net/client/installer/steamcmd.zip');
-        if (!exists(archive)) await download('https://steamcdn-a.akamaihd.net/client/installer/steamcmd.zip', archive, percent => updateJob({ phase: 'steamcmd', step: 'steamcmdDownload', percent }));
-        updateJob({ phase: 'steamcmd', step: 'steamcmdExtract', percent: null });
-        installLog('[SteamCMD] Extracting steamcmd.zip');
-        try { new AdmZip(archive).extractAllTo(dir, true); }
-        catch (e) { await fsp.rm(archive, { force: true }); throw new ManagerError('downloadFailed'); }
-      }
+      const { exe } = await this.ensureSteamCmd(updateJob, installLog);
       updateJob({ phase: 'steamcmd', step: 'connectingSteam', percent: null });
-      const attempt = () => new Promise((resolve, reject) => {
-        installLog(`> steamcmd.exe +force_install_dir "${this.game(s)}" +login anonymous +app_update 996560 validate +quit`);
-        // SteamCMD buffers redirected output. ConPTY gives it a real terminal so
-        // download percentages and command output arrive while it is working.
-        const child = spawnWindowsTerminal(exe, ['+force_install_dir', this.game(s), '+login', 'anonymous', '+app_update', '996560', 'validate', '+quit'], { cwd: dir, name: 'xterm', cols: 240, rows: 30, env: process.env });
-        let successful = false;
-        let pending = '', flushTimer;
-        const { stripVTControlCharacters } = require('node:util');
-        const timer = setTimeout(() => { child.kill(); reject(new ManagerError('installTimeout')); }, 45 * 60 * 1000);
-        const lineOutput = raw => {
-          const line = cleanLine(stripVTControlCharacters(raw)).trimEnd(); if (!line.trim()) return;
-          if (/Success! App '996560' fully installed/i.test(line)) successful = true;
+      const args = branches.appUpdateArgs(this.game(s), branch, betaPassword);
+      const attempt = async () => {
+        installLog('> ' + branches.describeArgs(args));
+        let successful = false, branchError = null;
+        const exitCode = await this.runSteamCmd(exe, args, line => {
+          if (new RegExp(`Success! App '${branches.APP_ID}' fully installed`, 'i').test(line)) successful = true;
+          branchError = branchError || branches.steamBranchError(line);
           installLog(line);
-        };
-        const flush = () => { clearTimeout(flushTimer); if (pending) { lineOutput(pending); pending = ''; } };
-        child.onData(data => {
-          clearTimeout(flushTimer);
-          pending += data.replace(/\x1b\[\d+;\d+H/g, '\n');
-          const lines = pending.split(/\r\n|\r|\n/); pending = lines.pop();
-          for (const line of lines) lineOutput(line);
-          if (pending) flushTimer = setTimeout(flush, 100);
         });
-        child.onExit(({ exitCode }) => {
-          clearTimeout(timer); flush();
-          exitCode === 0 && successful && exists(path.join(this.game(s), 'LocalAdmin.exe')) ? resolve() : reject(new ManagerError('installFailed', `SteamCMD: ${exitCode}`));
-        });
-      });
+        if (branchError) throw new ManagerError(branchError, branch);
+        if (!(exitCode === 0 && successful && exists(path.join(this.game(s), 'LocalAdmin.exe')))) throw new ManagerError('installFailed', `SteamCMD: ${exitCode}`);
+      };
       try { await attempt(); }
       catch (e) {
         if (e.code !== 'installFailed') throw e;

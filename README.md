@@ -38,6 +38,7 @@ Real English application captures with isolated example profiles. No real player
 | --- | --- |
 | Multiple servers | Separate profiles, folders, processes, ports, and configuration files. |
 | Installation | Folder selection, official SteamCMD download, and dedicated-server installation/update using Steam App **996560** with anonymous login. |
+| Steam beta branches | Per-server Steam branch (stable `public` or any beta), optional encrypted beta password, list of published branches with build IDs, installed build display, and an update-available indicator. |
 | Live progress | Current installation task, real SteamCMD output, and completed/remaining percentages for each reported phase. |
 | Controls | Start, graceful stop, restart, confirmed forced stop, real console output, commands, filtering, and log export. |
 | Configuration | A form for scalar options and a raw editor for the installed game's complete configuration templates, lists, and advanced settings. |
@@ -61,6 +62,17 @@ Percentages come from SteamCMD. Download and verification have separate percenta
 7. Stop the server before editing settings, assigning administrators, updating, restoring backups, or deleting files.
 
 This source repository does not include installed servers, SteamCMD, or SCP:SL game binaries. The manager obtains the dedicated server from Valve. See [Windows compatibility](docs/COMPATIBILIDAD-WINDOWS.md) for requirements and test limits.
+
+## Steam beta branches
+
+From version 1.1.0 each server can follow its own Steam branch.
+
+1. Open a server and select the **Version** tab. You can also set the branch in the new-server wizard under **Steam beta version (optional)**.
+2. Select **Check Steam branches** to list the branches SteamCMD reports for App 996560 (anonymous login), with their build IDs and whether they need a password.
+3. Pick a branch or type its exact name (`public` is the stable release). For private betas, enter the password Northwood published. It is encrypted with Windows `safeStorage`, never sent to the renderer, and replaced by `********` in console output and diagnostics.
+4. Stop the server, then select **Switch branch** or **Update / verify**. The manager makes a backup first and runs `+app_update 996560 -beta <branch> [-betapassword ...] validate`. Selecting `public` again returns the server to the stable release.
+
+The **Version** tab and the overview show the installed build and branch read from `steamapps/appmanifest_996560.acf`. When a newer build exists for the selected branch, the manager shows **Update available**. Players must switch their game to the same beta in Steam (**Properties › Betas**) to join. Betas can be unstable or incompatible with plugins; keep backups.
 
 ## If creation stalls after accepting the EULA
 
